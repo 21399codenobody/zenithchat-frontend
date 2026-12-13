@@ -53,14 +53,130 @@ export const CallModal: React.FC<Props> = ({ callSession, onEndCall }) => {
     const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
     const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
 
-    // কল টাইপ সিঙ্ক রাখা
+    
+    const ringtoneRef = useRef<HTMLAudioElement | null>(null);
+    const isIncomingRingingRef = useRef(false);
+    const onEndCallRef = useRef(onEndCall);
+    onEndCallRef.current = onEndCall;
+
     useEffect(() => {
         if (callSession) {
             setActiveCallType(callSession.callType);
         }
     }, [callSession]);
 
-    // কল টাইমার
+    useEffect(() => {
+        isIncomingRingingRef.current = Boolean(
+            callSession && callStatus === 'ringing' && callSession.isIncoming
+        );
+    }, [callSession, callStatus]);
+
+    
+    useEffect(() => {
+        if (!ringtoneRef.current) {
+            ringtoneRef.current = new Audio('/Incoming.mp3');
+            ringtoneRef.current.loop = true;
+        }
+
+        const unlockAudio = () => {
+            const audio = ringtoneRef.current;
+            if (!audio || isIncomingRingingRef.current) return;
+
+            audio.muted = true;
+            audio.play()
+                .then(() => {
+                    if (!isIncomingRingingRef.current) {
+                        audio.pause();
+                        audio.currentTime = 0;
+                    }
+                    audio.muted = false;
+                })
+                .catch(() => {
+                    audio.muted = false;
+                });
+        };
+
+        window.addEventListener('pointerdown', unlockAudio, { once: true });
+        window.addEventListener('keydown', unlockAudio, { once: true });
+        return () => {
+            window.removeEventListener('pointerdown', unlockAudio);
+            window.removeEventListener('keydown', unlockAudio);
+        };
+    }, []);
+
+    
+    useEffect(() => {
+        const audio = ringtoneRef.current;
+
+        if (!callSession || callStatus !== 'ringing') {
+            if (audio) {
+                audio.pause();
+                audio.currentTime = 0;
+            }
+            return;
+        }
+
+        
+        if (callSession.isIncoming) {
+            if (audio) {
+                audio.muted = false;
+                audio.currentTime = 0;
+                audio.play().catch((err) => {
+                    console.warn('Incoming ringtone autoplay blocked:', err);
+                });
+            }
+            return () => {
+                if (audio) {
+                    audio.pause();
+                    audio.currentTime = 0;
+                }
+            };
+        }
+
+        
+        let audioCtx: AudioContext | null = null;
+        let ringTimer: ReturnType<typeof setInterval> | undefined;
+
+        const playRingback = () => {
+            try {
+                const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+                if (!AudioCtx) return;
+                if (!audioCtx) audioCtx = new AudioCtx();
+                if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+
+                const now = audioCtx.currentTime;
+                const gain = audioCtx.createGain();
+                gain.gain.setValueAtTime(0.001, now);
+                gain.gain.exponentialRampToValueAtTime(0.05, now + 0.03);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + 1.0);
+                gain.connect(audioCtx.destination);
+
+                [440, 480].forEach((freq) => {
+                    if (!audioCtx) return;
+                    const osc = audioCtx.createOscillator();
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(freq, now);
+                    osc.connect(gain);
+                    osc.start(now);
+                    osc.stop(now + 1.0);
+                });
+            } catch {
+                
+            }
+        };
+
+        playRingback();
+        ringTimer = setInterval(playRingback, 3000);
+
+        return () => {
+            if (ringTimer) clearInterval(ringTimer);
+            if (audioCtx && audioCtx.state !== 'closed') {
+                audioCtx.close().catch(() => {});
+            }
+        };
+    }, [callSession, callStatus]);
+
+    
     useEffect(() => {
         let interval: ReturnType<typeof setInterval> | undefined;
         if (callStatus === 'connected') {
@@ -71,78 +187,12 @@ export const CallModal: React.FC<Props> = ({ callSession, onEndCall }) => {
         };
     }, [callStatus]);
 
-    // বিল্ট-ইন রিংটোন সিস্টেম (MP3 ছাড়াই কাজ করবে!)
-    useEffect(() => {
-        if (!callSession || callStatus !== 'ringing') return;
-
-        let audioCtx: AudioContext | null = null;
-        let ringTimer: ReturnType<typeof setInterval> | undefined;
-
-        const playTone = (freq1: number, freq2: number, durationSec: number, vol = 0.08) => {
-            try {
-                if (!audioCtx) {
-                    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-                    if (!AudioCtx) return;
-                    audioCtx = new AudioCtx();
-                }
-
-                if (audioCtx.state === 'suspended') {
-                    audioCtx.resume().catch(() => {});
-                }
-
-                const now = audioCtx.currentTime;
-                const gain = audioCtx.createGain();
-                gain.gain.setValueAtTime(0.001, now);
-                gain.gain.exponentialRampToValueAtTime(vol, now + 0.03);
-                gain.gain.exponentialRampToValueAtTime(0.001, now + durationSec);
-                gain.connect(audioCtx.destination);
-
-                const osc1 = audioCtx.createOscillator();
-                osc1.type = 'sine';
-                osc1.frequency.setValueAtTime(freq1, now);
-                osc1.connect(gain);
-                osc1.start(now);
-                osc1.stop(now + durationSec);
-
-                const osc2 = audioCtx.createOscillator();
-                osc2.type = 'sine';
-                osc2.frequency.setValueAtTime(freq2, now);
-                osc2.connect(gain);
-                osc2.start(now);
-                osc2.stop(now + durationSec);
-            } catch (err) {
-                console.warn('Ringtone playback skipped:', err);
-            }
-        };
-
-        const playPattern = () => {
-            if (callSession.isIncoming) {
-                // ইনকামিং রিং: পরপর ২টি মিষ্টি টোন
-                playTone(587.33, 783.99, 0.35, 0.12);
-                setTimeout(() => {
-                    if (audioCtx && audioCtx.state !== 'closed') {
-                        playTone(659.25, 880.0, 0.45, 0.12);
-                    }
-                }, 400);
-            } else {
-                // আউটগোয়িং কলিং সাউন্ড: স্ট্যান্ডার্ড রিংব্যাক টোন
-                playTone(440, 480, 1.1, 0.06);
-            }
-        };
-
-        playPattern();
-        ringTimer = setInterval(playPattern, callSession.isIncoming ? 2400 : 3000);
-
-        return () => {
-            if (ringTimer) clearInterval(ringTimer);
-            if (audioCtx && audioCtx.state !== 'closed') {
-                audioCtx.close().catch(() => {});
-            }
-        };
-    }, [callSession, callStatus]);
-
-    // সব রিসোর্স পরিষ্কার করা
+    
     const cleanupCall = useCallback(() => {
+        if (ringtoneRef.current) {
+            ringtoneRef.current.pause();
+            ringtoneRef.current.currentTime = 0;
+        }
         if (localStreamRef.current) {
             localStreamRef.current.getTracks().forEach((track) => track.stop());
             localStreamRef.current = null;
@@ -171,7 +221,7 @@ export const CallModal: React.FC<Props> = ({ callSession, onEndCall }) => {
         setIsScreenSharing(false);
     }, []);
 
-    // মেইন WebRTC এবং Socket.IO লজিক
+    
     useEffect(() => {
         if (!callSession) return;
 
@@ -194,12 +244,15 @@ export const CallModal: React.FC<Props> = ({ callSession, onEndCall }) => {
             }
         };
 
-        // কানেকশন স্ট্যাটাস ডিবাগিং (F12 Console-এ দেখাবে)
+        
         pc.oniceconnectionstatechange = () => {
             console.log('WebRTC ICE State:', pc.iceConnectionState);
+            if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+                setCallStatus('connected');
+            }
         };
 
-        // অপ্টিমাইজড ontrack
+        
         pc.ontrack = (event) => {
             const remoteVideoEl = remoteVideoRef.current;
             if (!remoteVideoEl) return;
@@ -279,7 +332,7 @@ export const CallModal: React.FC<Props> = ({ callSession, onEndCall }) => {
                 console.error('Media permission error:', err);
                 alert('Camera & Microphone access is required for calls.');
                 cleanupCall();
-                onEndCall();
+                onEndCallRef.current();
             }
         };
 
@@ -342,25 +395,25 @@ export const CallModal: React.FC<Props> = ({ callSession, onEndCall }) => {
 
         socket.on('call_ended', () => {
             cleanupCall();
-            onEndCall();
+            onEndCallRef.current();
         });
 
         socket.on('call_rejected', () => {
             alert('Call declined.');
             cleanupCall();
-            onEndCall();
+            onEndCallRef.current();
         });
 
         socket.on('call_busy', () => {
             alert('User is busy on another call.');
             cleanupCall();
-            onEndCall();
+            onEndCallRef.current();
         });
 
         socket.on('call_failed', (data: any) => {
             alert(data?.message || 'Call failed.');
             cleanupCall();
-            onEndCall();
+            onEndCallRef.current();
         });
 
         return () => {
@@ -374,9 +427,9 @@ export const CallModal: React.FC<Props> = ({ callSession, onEndCall }) => {
             socket.off('call_failed');
             cleanupCall();
         };
-    }, [callSession, onEndCall, cleanupCall]);
+    }, [callSession, cleanupCall]);
 
-    // কল চলাকালীন Back বা Reload আটকানো
+    
     useEffect(() => {
         if (!callSession) return;
 
@@ -415,6 +468,11 @@ export const CallModal: React.FC<Props> = ({ callSession, onEndCall }) => {
     };
 
     const handleAcceptCall = async () => {
+        if (ringtoneRef.current) {
+            ringtoneRef.current.pause();
+            ringtoneRef.current.currentTime = 0;
+        }
+
         const pc = peerConnectionRef.current;
         const socket = getSocket();
         const partnerId = (partner?._id || partner?.id || partner)?.toString();
@@ -458,7 +516,7 @@ export const CallModal: React.FC<Props> = ({ callSession, onEndCall }) => {
         }
 
         cleanupCall();
-        onEndCall();
+        onEndCallRef.current();
     };
 
     const toggleMute = () => {
@@ -586,9 +644,9 @@ export const CallModal: React.FC<Props> = ({ callSession, onEndCall }) => {
 
     return (
         <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-2xl flex items-center justify-center p-4 select-none animate-in fade-in duration-200">
-            <div className="w-full max-w-sm sm:max-w-md h-140 rounded-3xl bg-neutral-900/95 border border-cyan-500/25 shadow-2xl shadow-cyan-950/80 flex flex-col items-center justify-between p-6 relative overflow-hidden">
+            <div className="w-full max-w-sm sm:max-w-md h-140 max-h-[90vh] rounded-3xl bg-neutral-900/95 border border-cyan-500/25 shadow-2xl shadow-cyan-950/80 flex flex-col items-center justify-between p-6 relative overflow-hidden">
 
-                {/* Remote Video (hidden-এর বদলে opacity-0 দেওয়া হয়েছে যাতে অডিও কখনো বন্ধ না হয়!) */}
+                
                 <video
                     ref={remoteVideoRef}
                     autoPlay
@@ -598,7 +656,7 @@ export const CallModal: React.FC<Props> = ({ callSession, onEndCall }) => {
                     }`}
                 />
 
-                {/* Top Status Bar */}
+                
                 <div className="w-full flex items-center justify-between text-neutral-400 text-xs z-10">
                     <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/20 text-cyan-400 font-bold uppercase tracking-wider text-[10px]">
                         <ShieldCheck className="w-3 h-3" />
@@ -609,7 +667,7 @@ export const CallModal: React.FC<Props> = ({ callSession, onEndCall }) => {
                     </span>
                 </div>
 
-                {/* Partner Avatar & Info */}
+                
                 <div className={`flex flex-col items-center justify-center my-auto space-y-4 z-10 ${showRemoteVideo ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}>
                     <div className="relative">
                         {callStatus === 'ringing' && (
@@ -631,7 +689,7 @@ export const CallModal: React.FC<Props> = ({ callSession, onEndCall }) => {
                     </div>
                 </div>
 
-                {/* Local Video / Screen Preview */}
+                
                 {hasLocalVideoPreview && (
                     <div className="absolute top-14 right-4 w-28 h-36 rounded-2xl bg-black border-2 border-cyan-400 overflow-hidden shadow-lg z-20">
                         <video
@@ -644,7 +702,7 @@ export const CallModal: React.FC<Props> = ({ callSession, onEndCall }) => {
                     </div>
                 )}
 
-                {/* Bottom Controls */}
+                
                 <div className="w-full pt-4 border-t border-neutral-800/80 flex flex-wrap items-center justify-center gap-3 z-10">
                     {isIncoming && callStatus === 'ringing' ? (
                         <>
@@ -665,7 +723,7 @@ export const CallModal: React.FC<Props> = ({ callSession, onEndCall }) => {
                         </>
                     ) : (
                         <>
-                            {/* Mic Mute/Unmute */}
+                            
                             <button
                                 onClick={toggleMute}
                                 className={`p-3.5 rounded-full border transition cursor-pointer ${
@@ -678,7 +736,7 @@ export const CallModal: React.FC<Props> = ({ callSession, onEndCall }) => {
                                 {isMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
                             </button>
 
-                            {/* Speaker Mute/Unmute */}
+                            
                             <button
                                 onClick={toggleSpeaker}
                                 className={`p-3.5 rounded-full border transition cursor-pointer ${
@@ -691,7 +749,7 @@ export const CallModal: React.FC<Props> = ({ callSession, onEndCall }) => {
                                 {isSpeakerMuted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
                             </button>
 
-                            {/* Video Enable/Disable */}
+                            
                             <button
                                 onClick={toggleVideo}
                                 className={`p-3.5 rounded-full border transition cursor-pointer ${
@@ -708,7 +766,7 @@ export const CallModal: React.FC<Props> = ({ callSession, onEndCall }) => {
                                 )}
                             </button>
 
-                            {/* Screen Share (কল কানেক্ট হলে দেখাবে) */}
+                            
                             {callStatus === 'connected' && (
                                 <button
                                     onClick={toggleScreenShare}
@@ -723,7 +781,7 @@ export const CallModal: React.FC<Props> = ({ callSession, onEndCall }) => {
                                 </button>
                             )}
 
-                            {/* End Call */}
+                            
                             <button
                                 onClick={handleHangup}
                                 className="w-14 h-14 rounded-full bg-red-500 hover:bg-red-600 text-white flex items-center justify-center shadow-lg shadow-red-500/30 transition hover:scale-105 active:scale-95 cursor-pointer"
