@@ -298,7 +298,11 @@ export const CallModal: React.FC<Props> = ({ callSession, onEndCall }) => {
         const startLocalMedia = async () => {
             try {
                 const stream = await navigator.mediaDevices.getUserMedia({
-                    audio: true,
+                    audio: {
+                        echoCancellation: true,
+                        noiseSuppression: true,
+                        autoGainControl: true,
+                        },
                     video: callSession.callType === 'video'
                 });
 
